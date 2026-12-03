@@ -47,12 +47,27 @@ export function elementRequestParts(generated: string, typed: string): AgentRequ
 
 const TIMELINE_CHOICE = "Edit the elements in this range of the timeline.";
 
-/** A request about a range of the timeline, from `buildTimelineAgentPrompt`'s text. */
+/**
+ * A request about a range of the timeline, from `buildTimelineAgentPrompt`'s text.
+ *
+ * Since v0.10.10 (TAB-1347) the user's words sit between the time range and the
+ * element list, so the material is the two pieces either side of them. The time
+ * range line is the builder's own, so the first `User request:` after it is the
+ * real one; element values are quoted fields and cannot hold a line break.
+ */
 export function timelineRequestParts(generated: string, typed: string): AgentRequestParts {
   const said = typed.trim();
+  const prompt = said || TIMELINE_CHOICE;
   const head = "Edit the following HyperFrames composition:\n\n";
-  const tail = `\n\nUser request:\n${said || "(no prompt provided)"}\n\nInstructions:\n`;
-  return { prompt: said || TIMELINE_CHOICE, material: cut(generated, head, tail) };
+  const request = `\n\nUser request:\n${said || "(no prompt provided)"}\n\n`;
+  if (!generated.startsWith(head)) return { prompt, material: generated };
+  const rest = generated.slice(head.length);
+  const at = rest.indexOf(request);
+  if (at === -1) return { prompt, material: generated };
+  const range = rest.slice(0, at);
+  const listed = cut(rest.slice(at + request.length), "", "\n\nInstructions:\n");
+  if (listed === rest.slice(at + request.length)) return { prompt, material: generated };
+  return { prompt, material: `${range}\n\n${listed}` };
 }
 
 const CATALOG_CHOICE = "Add the catalog item I picked to this composition.";

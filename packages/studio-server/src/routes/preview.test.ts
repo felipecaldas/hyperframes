@@ -844,25 +844,25 @@ describe("registerPreviewRoutes", () => {
     return [...parseHTML(html).document.querySelectorAll("script[src]")];
   }
 
-  // fails without the fix: a page whose GSAP is the project's own file got the plugin from jsDelivr, a fetch
-  // a preview with no network cannot make and a script from a third party the page never named.
+  // Tabario fork (TAB-697, TAB-1347): upstream loads the plugin from beside the page's own GSAP file.
+  // Tabario projects ship vendor/gsap.min.js and no MotionPathPlugin beside it, so that would 404;
+  // the fork always serves the vendored plugin from its own origin.
   it.each([
-    [
-      "its own file",
-      '<script src="vendor/gsap.min.js"></script>',
-      "vendor/MotionPathPlugin.min.js",
-    ],
+    ["its own file", '<script src="vendor/gsap.min.js"></script>'],
     [
       "a file the build inlined",
       '<script data-hf-inlined-src="vendor/gsap.min.js">/* gsap */</script>',
-      "vendor/MotionPathPlugin.min.js",
     ],
   ])(
-    "loads the MotionPathPlugin from beside the page's GSAP when that is %s",
-    async (_, tag, plugin) => {
+    "loads the MotionPathPlugin from the fork's vendor route when the page's GSAP is %s",
+    async (_, tag) => {
       const scripts = await previewScriptSrcs(tag);
       const srcs = scripts.map((el) => el.getAttribute("src") ?? "");
-      expect(srcs).toContain(plugin);
+      expect(
+        srcs.some((src) =>
+          /^\/api\/vendor\/gsap@[\d.]+\/dist\/MotionPathPlugin\.min\.js$/.test(src),
+        ),
+      ).toBe(true);
       expect(srcs.filter((src) => /jsdelivr|^https?:/.test(src))).toEqual([]);
     },
   );
@@ -3683,27 +3683,20 @@ describe("preview asset colour tags", () => {
 });
 
 describe("where the preview's MotionPathPlugin tag points", () => {
+  // Tabario fork (TAB-697, TAB-1347): upstream's table covers a configurable mirror, a local root
+  // and the folder beside the page's GSAP. The fork pins all three to its own vendor route, so the
+  // tag is the same root-relative path whatever is configured, and never a third-party host.
   afterEach(() => vi.unstubAllEnvs());
   const pageUrl = "http://localhost/projects/demo/preview";
-  const LOCAL = "http://localhost/api/vendor/npm/gsap@3.15.0/dist/MotionPathPlugin.min.js";
-  const MIRROR = "https://mirror.example/npm/gsap@3.15.0/dist/MotionPathPlugin.min.js";
+  const VENDORED = /^\/api\/vendor\/gsap@[\d.]+\/dist\/MotionPathPlugin\.min\.js$/;
 
-  // fails without the fix: row "local root, other site". The bundled root was written as a path, which the
-  // page's <base> on another site resolved there; the runtime now loads it on demand from the document.
-  it.each<[string, string | null, string | null]>([
-    ["nothing", null, "http://localhost/api/projects/demo/preview/vendor/MotionPathPlugin.min.js"],
-    [
-      "nothing",
-      "https://assets.example/film/",
-      "https://assets.example/film/vendor/MotionPathPlugin.min.js",
-    ],
-    ["local root", null, LOCAL],
-    ["local root", "https://assets.example/film/", null],
-    ["mirror", null, MIRROR],
-    ["mirror", "https://assets.example/film/", MIRROR],
-    ["nothing", "assets/", "http://localhost/projects/demo/assets/vendor/MotionPathPlugin.min.js"],
-    ["local root", "assets/", LOCAL],
-  ])("writes the tag with %s configured under the base %s", async (setup, base, expected) => {
+  it.each<[string, string | null]>([
+    ["nothing", null],
+    ["nothing", "assets/"],
+    ["nothing", "https://assets.example/film/"],
+    ["mirror", null],
+    ["mirror", "https://assets.example/film/"],
+  ])("writes the vendored tag with %s configured under the base %s", async (setup, base) => {
     const projectDir = createProjectDir();
     writeFileSync(
       join(projectDir, "index.html"),
@@ -3714,19 +3707,15 @@ describe("where the preview's MotionPathPlugin tag points", () => {
     );
     vi.stubEnv("HYPERFRAMES_GSAP_BASE_URL", setup === "mirror" ? "https://mirror.example/npm" : "");
     const app = new Hono();
-    registerPreviewRoutes(
-      app,
-      createAdapter(projectDir, setup === "local root" ? { gsapLocalRoot: "/api/vendor/npm" } : {}),
-    );
+    registerPreviewRoutes(app, createAdapter(projectDir));
     const doc = parseHTML(await (await app.request(pageUrl)).text()).document;
-    const src = doc.querySelector('script[src*="MotionPathPlugin"]')?.getAttribute("src");
-    const baseUrl = new URL(doc.querySelector("base[href]")?.getAttribute("href") ?? "", pageUrl);
-    expect(src === undefined ? null : new URL(src, baseUrl).href).toBe(expected);
+    const src = doc.querySelector('script[src*="MotionPathPlugin"]')?.getAttribute("src") ?? "";
+    expect(src).toMatch(VENDORED);
+    expect(src).not.toContain("mirror.example");
+    expect(src).not.toContain("jsdelivr");
   });
 
-  // fails without the fix: under <base href="assets/"> the plugin was written from the site root, so it
-  // missed the folder the page's GSAP loads from and 404ed.
-  it("puts the plugin in the folder the page's GSAP loads from under a relative base", async () => {
+  it("keeps the plugin on the site root under a relative base, where the vendor route lives", async () => {
     const projectDir = createProjectDir();
     writeFileSync(
       join(projectDir, "index.html"),
@@ -3740,9 +3729,10 @@ describe("where the preview's MotionPathPlugin tag points", () => {
     registerPreviewRoutes(app, createAdapter(projectDir));
     const doc = parseHTML(await (await app.request(pageUrl)).text()).document;
     const baseUrl = new URL(doc.querySelector("base[href]")?.getAttribute("href") ?? "", pageUrl);
-    const at = (selector: string) =>
-      new URL(doc.querySelector(selector)?.getAttribute("src") ?? "missing", baseUrl).href;
-    const gsapFolder = at('script[src$="/gsap.min.js"]').replace(/gsap\.min\.js$/, "");
-    expect(at('script[src*="MotionPathPlugin"]')).toBe(`${gsapFolder}MotionPathPlugin.min.js`);
+    const src =
+      doc.querySelector('script[src*="MotionPathPlugin"]')?.getAttribute("src") ?? "missing";
+    expect(new URL(src, baseUrl).href).toMatch(
+      /^http:\/\/localhost\/api\/vendor\/gsap@[\d.]+\/dist\/MotionPathPlugin\.min\.js$/,
+    );
   });
 });

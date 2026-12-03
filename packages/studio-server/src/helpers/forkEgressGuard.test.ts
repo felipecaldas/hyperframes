@@ -76,6 +76,8 @@ const ALLOWED_HOSTS = new Set([
   "hf-thumbnail.invalid",
   // Preview error reporting uses new URL(runtimeUrl, "http://x").pathname, never fetches the base.
   "x",
+  // TAB-1347: inertRefusal.ts parses a request target against http://loopback only to read its query.
+  "loopback",
   "studio.local",
   "host",
   "example.com",
@@ -117,6 +119,14 @@ const JUSTIFIED_UNREACHABLE: Record<string, string> = {
   // FFmpeg, and the compositor image installs it (Dockerfile `ffmpeg`, verified
   // as /usr/bin/ffmpeg 5.1.9 in the running container), so the branch is dead
   // in Tabario's deployment regardless.
+  // Added on the v0.10.10 merge (TAB-1347). Upstream #9218 added the Desktop app
+  // showcase card and Catalog upsell, whose media URLs live in
+  // studio/src/components/desktop-card/cardMedia.ts. Studio renders them only when
+  // `/api/open-in-desktop` answers with a download, and the fork mounts that route
+  // only when HYPERFRAMES_DESKTOP_CTA=1 (cli/src/server/desktopBoundary.ts), which
+  // the compositor never sets. Asserted by cli/src/server/desktopBoundary.tabario.test.ts.
+  "static.heygen.ai":
+    "studio desktop-card media, shown only when the opt-in desktop route answers; off in Tabario.",
   "ffmpeg.org":
     "studio only: an <a href> download link in renders/FfmpegRequiredNotice.tsx, not a subresource — " +
     "no request is made without a user click. Also unreachable in practice: the notice renders only " +

@@ -99,7 +99,12 @@ async function openPlayer(on: Browser, mode: string, html: string, muted = true)
   page.on("request", (request) => {
     const url = new URL(request.url()).pathname;
     // The runtime a player adds from its CDN default is this build's.
-    const path = url.endsWith("/hyperframe.runtime.iife.js") ? "/vendor/runtime.js" : url;
+    // Tabario fork (TAB-746, TAB-1347): the fork's default is Studio's same-origin
+    // /api/runtime.js route rather than a CDN, so it serves the same build.
+    const path =
+      url.endsWith("/hyperframe.runtime.iife.js") || url === "/api/runtime.js"
+        ? "/vendor/runtime.js"
+        : url;
     const file =
       files[path] ??
       (FILES[path] && { type: FILES[path].type, body: readFileSync(FILES[path].path) });

@@ -47,6 +47,7 @@ import {
 import { emitStudioRenderComplete, emitStudioRenderError } from "./studioRenderTelemetry.js";
 import { startRenderCpuSampler } from "../telemetry/renderCpu.js";
 import { mountDesktopRoutes } from "./desktopRoutes.js";
+import { desktopCtaEnabled } from "./desktopBoundary.js";
 import { followReceivedRecords } from "./followReceivedRecords.js";
 import {
   hostHeaderAllowed,
@@ -1072,7 +1073,7 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
   } catch (error) {
     console.warn(
       "[Studio] could not sweep old receipts:",
-      error instanceof Error ? error.message : error,
+      terminalText(error instanceof Error ? error.message : String(error)),
     );
   }
   let cachedProjectSignature: string | null = null;
@@ -1834,7 +1835,8 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
     });
   });
 
-  mountDesktopRoutes(app, projectDir);
+  // Tabario fork (TAB-1347): the desktop-app CTA is HeyGen's, and off unless opted in.
+  if (desktopCtaEnabled()) mountDesktopRoutes(app, projectDir);
   if (localShareEnabled()) mountShareRoutes(app, projectDir);
   followReceivedRecords(app, projectDir);
 
