@@ -25,7 +25,14 @@ function isLoopbackHost(hostname: string): boolean {
 /** An npm-style mirror root; callers choose configuration without coupling this helper to a host. */
 export function normalizeGsapBaseUrl(baseUrl?: string): string {
   const value = baseUrl?.trim();
-  if (!value) return GSAP_CDN_BASE_URL;
+  return value ? absoluteGsapBaseUrl(value) : GSAP_CDN_BASE_URL;
+}
+
+// Tabario fork (TAB-1348): the validation half of normalizeGsapBaseUrl, with no
+// CDN default. previewMotionPathSrc uses it so the preview path never refers to
+// GSAP_CDN_BASE_URL, which keeps the jsdelivr root out of the Studio bundle and
+// the runtime IIFE (video-compositor's assert-hyperframes-fork.mjs enforces 0).
+function absoluteGsapBaseUrl(value: string): string {
   if (!/^https?:\/\//i.test(value) || !URL.canParse(value) || /[?#]/.test(value)) {
     throw new Error("GSAP base URL must be an absolute HTTP(S) URL without a query or fragment");
   }
@@ -54,8 +61,11 @@ export function normalizeGsapLocalRoot(root: string): string {
   return path;
 }
 
+const gsapVersionOrDefault = (gsapVersion?: string) =>
+  gsapVersion && /^\d+(\.\d+)*$/.test(gsapVersion) ? gsapVersion : GSAP_CDN_VERSION;
+
 export function gsapCdnDist(gsapVersion?: string, baseUrl?: string): string {
-  const version = gsapVersion && /^\d+(\.\d+)*$/.test(gsapVersion) ? gsapVersion : GSAP_CDN_VERSION;
+  const version = gsapVersionOrDefault(gsapVersion);
   if (baseUrl?.trim().startsWith("/")) {
     const root = normalizeGsapLocalRoot(baseUrl);
     return `${version === GSAP_CDN_VERSION ? root : GSAP_CDN_BASE_URL}/gsap@${version}/dist/`;
@@ -80,11 +90,19 @@ export function previewMotionPathSrc(page: {
 }): string | null {
   const own = originOf(page.documentUrl);
   const mirror = page.mirror?.trim();
+  // Tabario fork (TAB-1348): both mirror branches build the URL here instead of
+  // through motionPathPluginUrl, whose CDN fallback is unreachable from them but
+  // would otherwise bundle the jsdelivr root into every preview. Same URLs.
   if (mirror?.startsWith("/")) {
-    return own === "null" ? null : new URL(motionPathPluginUrl(GSAP_CDN_VERSION, mirror), own).href;
+    if (own === "null") return null;
+    const root = normalizeGsapLocalRoot(mirror);
+    return new URL(`${root}/gsap@${GSAP_CDN_VERSION}/dist/MotionPathPlugin.min.js`, own).href;
   }
   const version = page.version ?? page.gsapFile?.match(/gsap@([\d.]+)/)?.[1];
-  if (mirror) return motionPathPluginUrl(version, mirror);
+  if (mirror) {
+    const root = absoluteGsapBaseUrl(mirror);
+    return `${root}/gsap@${gsapVersionOrDefault(version)}/dist/MotionPathPlugin.min.js`;
+  }
   if (!page.gsapFile || !URL.canParse(page.gsapFile, page.baseUrl)) return null;
   const href = new URL(motionPathBesideGsap(page.gsapFile), page.baseUrl).href;
   return page.pageOwned || (own !== "null" && originOf(href) === own) ? href : null;
