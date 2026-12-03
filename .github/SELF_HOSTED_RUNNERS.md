@@ -30,3 +30,9 @@ needs an ARM64 Lambda ffmpeg build. The fork ships by tarball and never publishe
 Workflows that run heygen-com's own operations are disabled outright, whatever their
 runner: `publish-mcp-registry.yml`, `mcp-registry-watch.yml` and `stale.yml`. The fork
 does not publish to the MCP registry and does not auto-close its issues or PRs.
+
+Since the v0.10.10 sync (TAB-1346), `catalog-publish.yml`'s `publish` job is disabled too: it
+publishes heygen-com's catalog with their app key. `publish.yml`'s `lambda-video-image` builds on
+ARM and is disabled, as is `lambda-arm64-image.yml`'s `text-compare`, which needs the disabled
+ARM `image` job. `scripts/test-reachability.json` pins CI job digests, and those digests include
+`runs-on`, so a policy swap on a pinned job means re-pinning it.
