@@ -40,8 +40,8 @@ import { type DomEditLayerWalkCache, readDomEditLayerWalkEntry } from "./domEdit
 export {
   buildDefaultDomEditTextField,
   collectDomEditTextFields,
+  escapeHtmlText,
   serializeCaptionWordSpans,
-  serializeDomEditTextFields,
 } from "./domEditingTextFields";
 import { collectDomEditTextFields } from "./domEditingTextFields";
 

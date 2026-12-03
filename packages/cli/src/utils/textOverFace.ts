@@ -7,6 +7,7 @@ import type {
   FaceCheck,
   TextOverVideoCandidate,
 } from "./checkTypes.js";
+import { terminalLines } from "@hyperframes/core/terminal-text";
 import { normalizeErrorMessage } from "./errorMessage.js";
 
 /** Below this share of the face a descender or a letter's corner touches it, which hides nothing. */
@@ -14,6 +15,7 @@ export const FACE_COVER_REPORT = 0.05;
 // A face the video's own box crops to less than half is not one the viewer is shown.
 const FACE_SHOWN_MIN = 0.5;
 const MESSAGE_TEXT_MAX = 40;
+export const MAX_FACE_TIMES = 300;
 // The detector's first use downloads OpenCV: a network that never answers costs the finding, not the check.
 const DETECTOR_READY_MS = 30_000;
 const DETECTOR_LATE = `no answer within ${DETECTOR_READY_MS / 1000} s; \`hyperframes measure face <video>\` downloads it with no time limit`;
@@ -123,11 +125,18 @@ export function textOverFaceIssue(
 
 // Loaded on first use: a check with no text in front of a video never pays for OpenCV.
 const facesInFile: FaceFinder = async (file, times, signal) => {
-  const [{ faceBoxesAt }, { frameAt, probeVideo }] = await Promise.all([
-    import("../measure/face.js"),
-    import("../measure/media.js"),
-  ]);
-  const info = probeVideo(file);
+  const [{ faceBoxesAt }, { frameAt, probeVideo }, { readableAsMediaWithinProbeLimit }] =
+    await Promise.all([
+      import("../measure/face.js"),
+      import("../measure/media.js"),
+      import("../commands/snapshotHeldVideos.js"),
+    ]);
+  if (!(await readableAsMediaWithinProbeLimit(file))) {
+    throw new Error(
+      `${file} is not media: a document, a pipe or device, or a playlist naming files outside its folder`,
+    );
+  }
+  const info = probeVideo(file, { guarded: true });
   const frameOf = (time: number) => Math.min(Math.max(0, info.frames - 1), frameAt(time, info.fps));
   const frames = [...new Set(times.map(frameOf))].sort((a, b) => a - b);
   const found = await faceBoxesAt(info, frames, { signal });
@@ -138,6 +147,14 @@ const facesInFile: FaceFinder = async (file, times, signal) => {
     times.map((time) => [time, { frame: frameOf(time), boxes: byFrame.get(frameOf(time)) ?? [] }]),
   );
 };
+
+function evenlySpread<T>(all: T[], max: number): T[] {
+  if (all.length <= max) return all;
+  return all.filter(
+    (_, index) =>
+      Math.floor((index * max) / all.length) !== Math.floor(((index - 1) * max) / all.length),
+  );
+}
 
 type FacesByTime = Awaited<ReturnType<FaceFinder>>;
 
@@ -174,16 +191,29 @@ export async function findTextOverFace(
   onFile: () => void = () => {},
   stop?: AbortSignal,
 ): Promise<{ issues: AnchoredLayoutIssue[]; faceCheck: FaceCheck }> {
+  const asked = [
+    ...new Map(
+      candidates.map(({ video }) => [`${video.file}\0${video.mediaTime}`, video]),
+    ).values(),
+  ];
   const timesByFile = new Map<string, Set<number>>();
-  for (const { video } of candidates) {
-    const times = timesByFile.get(video.file) ?? new Set<number>();
-    timesByFile.set(video.file, times.add(video.mediaTime));
+  for (const { file, mediaTime } of evenlySpread(asked, MAX_FACE_TIMES)) {
+    const times = timesByFile.get(file) ?? new Set<number>();
+    timesByFile.set(file, times.add(mediaTime));
+  }
+  const unreadTimes = Math.max(0, asked.length - MAX_FACE_TIMES);
+  if (unreadTimes > 0) {
+    console.error(
+      `[hyperframes] check: text over a face was not looked for at ${unreadTimes} of ${asked.length} video times`,
+    );
   }
   const { faces, unread } = await readFaces(timesByFile, facesIn, onFile, stop);
   const reason = unread[0];
   if (reason !== undefined) {
     console.error(
-      `[hyperframes] check: text over a face was not looked for in ${unread.length} of ${timesByFile.size} video(s): ${reason}`,
+      terminalLines(
+        `[hyperframes] check: text over a face was not looked for in ${unread.length} of ${timesByFile.size} video(s): ${reason}`,
+      ),
     );
     if (faces.size === 0) return { issues: [], faceCheck: { ran: false, reason } };
   }
@@ -207,6 +237,7 @@ export async function findTextOverFace(
       candidates: candidates.length,
       faces: framesWithFace.size,
       ...(unread.length > 0 ? { unreadVideos: unread.length } : {}),
+      ...(unreadTimes > 0 ? { unreadTimes } : {}),
     },
   };
 }

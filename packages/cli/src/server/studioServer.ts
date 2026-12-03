@@ -9,7 +9,8 @@ import { PREVIEW_NONCE_HEADER, previewProof, previewToken } from "@hyperframes/c
 import type { HttpBindings } from "@hono/node-server";
 import { Hono, type Context } from "hono";
 import { streamSSE } from "hono/streaming";
-import { realpath, terminalText } from "@hyperframes/core";
+import { realpath, terminalLines, terminalText } from "@hyperframes/core";
+import { stackOrMessage } from "../utils/errorMessage.js";
 import {
   createReadStream,
   existsSync,
@@ -46,6 +47,7 @@ import {
 import { emitStudioRenderComplete, emitStudioRenderError } from "./studioRenderTelemetry.js";
 import { startRenderCpuSampler } from "../telemetry/renderCpu.js";
 import { mountDesktopRoutes } from "./desktopRoutes.js";
+import { desktopCtaEnabled } from "./desktopBoundary.js";
 import { followReceivedRecords } from "./followReceivedRecords.js";
 import {
   hostHeaderAllowed,
@@ -56,7 +58,12 @@ import { mountShareRoutes } from "./shareRoutes.js";
 import { localShareEnabled } from "./shareBoundary.js";
 import { isDevMode } from "../utils/env.js";
 import { recordFolder } from "../utils/projectRecords.js";
-import { outsideAssetsAllowed } from "../utils/receivedRender.js";
+import {
+  outsideAssetsAllowed,
+  outsideAssetsAllowedOff,
+  outsideAssetsDecisionOff,
+} from "../utils/receivedRender.js";
+import { inputsUnchanged } from "../utils/fsSteps.js";
 import { insideHostApp } from "../utils/desktopApp.js";
 import { runRenderSetupWorker } from "../utils/cancellableProcess.js";
 import { lintHtmlOutOfProcess } from "../utils/lintHtmlWorker.js";
@@ -96,6 +103,9 @@ import {
   HistoryBusyError,
   HistoryClosedError,
   historyCache,
+  carriesOAuthReturn,
+  inertRefusal,
+  refuseOAuthReturn,
 } from "@hyperframes/studio-server";
 import { encoderJobOptions } from "@hyperframes/studio-server/encoder-options";
 import { isLinkFreeWithinProject } from "@hyperframes/studio-server/safe-path";
@@ -112,8 +122,9 @@ import {
 import {
   clearElementScreenshotIsolation,
   getElementScreenshotClip,
+  type ScreenshotClip,
+  thumbnailSeekReadyInBrowser,
 } from "@hyperframes/studio-server/screenshot-clip";
-import type { ScreenshotClip } from "@hyperframes/studio-server/screenshot-clip";
 import type { RenderJob } from "@hyperframes/producer";
 import { isWithinProjectRoot } from "@hyperframes/parsers/asset-resolution";
 import { seekCompositionTimeline } from "../capture/captureCompositionFrame.js";
@@ -294,7 +305,7 @@ async function downloadRemoteGifImageSources(
       } catch (err) {
         console.warn(
           "[Studio] Remote animated GIF prep skipped:",
-          err instanceof Error ? err.message : err,
+          terminalText(err instanceof Error ? err.message : String(err)),
         );
       }
     }),
@@ -896,7 +907,7 @@ async function getThumbnailBrowser(
     } catch (err) {
       console.warn(
         "[Studio] Failed to launch thumbnail browser:",
-        err instanceof Error ? err.message : err,
+        terminalText(err instanceof Error ? err.message : String(err)),
       );
       _thumbnailBrowserInitializing = null;
       return null;
@@ -1062,11 +1073,14 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
   } catch (error) {
     console.warn(
       "[Studio] could not sweep old receipts:",
-      error instanceof Error ? error.message : error,
+      terminalText(error instanceof Error ? error.message : String(error)),
     );
   }
   let cachedProjectSignature: string | null = null;
+  let cachedOutsideAssets: { allowed: boolean; inputs: Map<string, string> } | null = null;
+  let refreshingOutsideAssets: Promise<boolean> | null = null;
   watcher.addListener((changedPath) => {
+    cachedOutsideAssets = null;
     if (changedPath === "." || affectsProjectSignature(projectDir, join(projectDir, changedPath))) {
       cachedProjectSignature = null;
     }
@@ -1096,7 +1110,7 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
         return history;
       })
       .catch((error: unknown) => {
-        console.warn(`[studio] Project history is off: ${String(error)}`);
+        console.warn(`[studio] Project history is off: ${terminalText(String(error))}`);
         if (error instanceof HistoryBusyError) ownerWaitMs = 0;
         if (error instanceof HistoryBusyError || error instanceof HistoryClosedError)
           histories.forget(projectDir);
@@ -1121,6 +1135,21 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
     previewWarnings.add(line);
     console.warn(`[studio] ${line}`);
   };
+  const previewOutsideAssetsAllowed = async (dir: string): Promise<boolean> => {
+    if (resolve(dir) !== resolve(projectDir)) return outsideAssetsAllowedOff(dir, warnPreviewOnce);
+    const kept = cachedOutsideAssets;
+    if (kept && (await inputsUnchanged(kept.inputs)) && cachedOutsideAssets === kept)
+      return kept.allowed;
+    refreshingOutsideAssets ??= outsideAssetsDecisionOff(projectDir, warnPreviewOnce)
+      .then((decision) => {
+        cachedOutsideAssets = decision;
+        return decision.allowed;
+      })
+      .finally(() => {
+        refreshingOutsideAssets = null;
+      });
+    return refreshingOutsideAssets;
+  };
 
   const adapter: PreviewApiAdapter = {
     agentBridgeEnabled: ["localhost", "127.0.0.1", "::1"].includes(
@@ -1141,6 +1170,8 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
 
     resolveProject: (id: string) => (id === projectId ? project : null),
 
+    outsideAssetsAllowed: previewOutsideAssetsAllowed,
+
     async bundle(dir, options): Promise<string | null> {
       try {
         const { bundleToSingleHtml } = await import("@hyperframes/core/compiler");
@@ -1155,7 +1186,9 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
         );
         return html;
       } catch (err) {
-        console.error("[studio] Bundle failed:", err);
+        const { isCompositionTooLargeError } = await import("@hyperframes/core/compiler");
+        if (isCompositionTooLargeError(err)) throw err;
+        console.error("[studio] Bundle failed:", terminalLines(stackOrMessage(err)));
         return null;
       }
     },
@@ -1174,14 +1207,14 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
       const preparedDirs = [gifOutputDir, gifDownloadDir, heifOutputDir];
       if (!preparedDirs.every((dir) => isLinkFreeWithinProject(project.dir, dir)))
         return injectDeterministicFontFaces(html);
-      const allowOutsideFiles = outsideAssetsAllowed(project.dir, undefined, warnPreviewOnce);
+      const allowOutsideFiles = await previewOutsideAssetsAllowed(project.dir);
       const { html: htmlWithJpegs } = await prepareHeifImageInputs(html, {
         projectDir: project.dir,
         downloadDir: gifDownloadDir,
         outputDir: heifOutputDir,
         outputSrcPrefix: ".hyperframes/prepared-assets/heif",
         allowOutsideFiles,
-        onFailure: (error) => console.warn(`[studio] ${error.message}`),
+        onFailure: (error) => console.warn(`[studio] ${terminalText(error.message)}`),
       });
       const prepared = await prepareAnimatedGifInputs(htmlWithJpegs, {
         projectDir: project.dir,
@@ -1294,6 +1327,7 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
             ...(manualEditsRenderScript ? { renderBodyScripts: [manualEditsRenderScript] } : {}),
             ...(opts.composition ? { entryFile: opts.composition } : {}),
             ...(opts.variables ? { variables: opts.variables } : {}),
+            ...(opts.range ? { range: opts.range } : {}),
             ...encoderJobOptions(opts),
             ...(opts.useGpu ? { useGpu: true } : {}),
             ...(opts.pageMotionBlur ? { pageMotionBlur: opts.pageMotionBlur } : {}),
@@ -1433,15 +1467,7 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
               requiresWebGpu && session.softwareWebGpu,
             );
             await page
-              .waitForFunction(
-                () => {
-                  const w = window as Window & {
-                    __timelines?: Record<string, unknown>;
-                  };
-                  return !!(w.__timelines && Object.keys(w.__timelines).length > 0);
-                },
-                { timeout: 5000 },
-              )
+              .waitForFunction(thumbnailSeekReadyInBrowser, { timeout: 5000 })
               .catch(() => {});
           },
           async (page) => {
@@ -1483,7 +1509,7 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
         if (!opts.signal.aborted) {
           console.warn(
             "[Studio] Thumbnail generation failed:",
-            err instanceof Error ? err.message : err,
+            terminalText(err instanceof Error ? err.message : String(err)),
           );
         }
         return null;
@@ -1566,8 +1592,10 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
     async listRegistryCatalog() {
       const { listRegistryItems, loadAllItems } = await import("../registry/resolver.js");
       const { loadProjectConfig } = await import("../utils/projectConfig.js");
+      const { fromReceivedRegistry } = await import("../commands/add.js");
       // The same registry `add` installs from, so the panel lists what can be installed.
-      const registry = { baseUrl: loadProjectConfig(projectDir).registry };
+      const baseUrl = loadProjectConfig(projectDir).registry;
+      const registry = { baseUrl, publicOnly: fromReceivedRegistry(projectDir, baseUrl) };
       const entries = await listRegistryItems(undefined, registry);
       const blockAndComponentEntries = entries.filter(
         (e) => e.type === "hyperframes:block" || e.type === "hyperframes:component",
@@ -1613,6 +1641,11 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
   const app = new Hono();
   // Extra hosts from HYPERFRAMES_PREVIEW_ALLOWED_HOSTS (Codespaces, tunnels).
   const allowedHosts = previewAllowedHostsFromEnv();
+
+  // No Studio route takes an OAuth return, and project script runs on this origin.
+  app.use(async function refuseOAuthReturnAtAnyPath(c, next) {
+    return carriesOAuthReturn(c.req.url) ? refuseOAuthReturn() : next();
+  });
 
   // Every route answers only loopback, the bind or an allowed host; a browser cannot forge Host.
   app.use(async function refuseUnknownHost(c, next) {
@@ -1802,7 +1835,8 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
     });
   });
 
-  mountDesktopRoutes(app, projectDir);
+  // Tabario fork (TAB-1347): the desktop-app CTA is HeyGen's, and off unless opted in.
+  if (desktopCtaEnabled()) mountDesktopRoutes(app, projectDir);
   if (localShareEnabled()) mountShareRoutes(app, projectDir);
   followReceivedRecords(app, projectDir);
 
@@ -1844,10 +1878,15 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
   // Mount the shared studio API at /api.
   // Use fetch() forwarding (not .route()) so the sub-app sees paths without
   // the /api prefix — the shared module's path extraction uses c.req.path.
-  const api = createStudioApi(adapter, { allowedHosts, sandboxThumbnailCaptures: true });
+  const api = createStudioApi(adapter, {
+    allowedHosts,
+    sandboxThumbnailCaptures: true,
+    sandboxDirectOpens: true,
+    refuseOtherSitesPlainFileLoads: true,
+  });
   app.all("/api/*", async (c) => {
     const url = new URL(c.req.url);
-    url.pathname = url.pathname.slice(4); // Strip "/api" prefix
+    url.pathname = url.pathname.replace(/^\/[^/]*/, ""); // Strip the "/api" segment however it is spelled
     const forwardReq = new Request(url.toString(), {
       method: c.req.method,
       headers: c.req.raw.headers,
@@ -1893,8 +1932,8 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
     return `<script>window.__HF_STUDIO_ENV__=${JSON.stringify(overrides)};</script>`;
   }
 
-  // SPA fallback. The shell's own requests pass every same-origin check, so only its own pages may frame it.
-  app.get("*", (c) => {
+  // Studio routes by hash, so only its entry paths get the shell, and only its own pages may frame it.
+  const serveStudioShell = (c: Context) => {
     for (const [name, value] of Object.entries(SAME_ORIGIN_FRAMING_HEADERS)) c.header(name, value);
     const indexPath = resolve(studioDir, "index.html");
     const indexContent = readBundleFile(indexPath);
@@ -1978,7 +2017,10 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
     // `no-cache` not `no-store`: same refetch without an ETag, but `no-store`
     // would blocklist the document from Chrome's bfcache.
     return c.html(html, 200, { "Cache-Control": "no-cache" });
-  });
+  };
+  app.get("/", serveStudioShell);
+  app.get("/index.html", serveStudioShell);
+  app.all("*", () => inertRefusal(404, "Not found."));
 
   const shutdown = async (): Promise<void> => {
     shuttingDown = true;

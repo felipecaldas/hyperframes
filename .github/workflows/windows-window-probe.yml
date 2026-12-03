@@ -15,7 +15,7 @@ on:
 
 jobs:
   probe:
-    # Windows, macOS and ARM64 jobs are disabled on the Linux x64 passbolt runner.
+    # Disabled: passbolt supplies Linux x64 only (including dependent platform jobs).
     if: ${{ false }}
     name: Agent commands open no window on windows-latest
     runs-on: [self-hosted, Linux, X64, tabario, passbolt]

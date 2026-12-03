@@ -1,8 +1,12 @@
 // The HyperFrames plan and credits the signed-in account holds, and the web pages that change them.
 import { randomUUID } from "node:crypto";
-import { resolveCloudAuthHeaders, resolveCloudBaseUrl } from "../cloud/auth.js";
+import { AuthClient } from "../auth/client.js";
+import { persistFreshOAuth, startAuthorizationCodeFlow } from "../auth/oauth.js";
+import { envCredentialVar, resolveCredential } from "../auth/resolver.js";
+import { refreshIfNeeded, resolveCloudAuthHeaders, resolveCloudBaseUrl } from "../cloud/auth.js";
 import { trackBillingCheckoutReturnRefused } from "../telemetry/events.js";
 import { normalizeSkillSlug } from "../telemetry/skill.js";
+import { markCliCheckoutLink } from "../utils/checkoutLink.js";
 import { readProjectConfig } from "../utils/projectConfig.js";
 
 export interface Plan {
@@ -94,18 +98,34 @@ async function signedInSpace(): Promise<string | undefined> {
   }
 }
 
+/** Signs in with the person's own space picked; `switching` runs just before the new login is stored. */
+export async function signInToOwnSpace(
+  timeoutMs: number,
+  stop: AbortSignal,
+  switching: () => void,
+): Promise<boolean> {
+  const credential = await refreshIfNeeded(await resolveCredential());
+  if (credential.type !== "oauth" || envCredentialVar(credential.source)) return false;
+  const { username } = await new AuthClient().getCurrentUser(credential);
+  if (!username) return false;
+  const { tokens } = await startAuthorizationCodeFlow({
+    workspaceHint: username,
+    timeoutMs,
+    signal: stop,
+    persist: false,
+  });
+  stop.throwIfAborted();
+  switching();
+  await persistFreshOAuth(tokens);
+  return (await signedInSpace()) === username;
+}
+
 export function checkoutSkill(named?: unknown, projectDir = process.cwd()): string | undefined {
   return normalizeSkillSlug(named) ?? readProjectConfig(projectDir)?.authoringSkill;
 }
 
 export function cliCheckoutLink(link: string, skill = checkoutSkill()): string {
-  if (!URL.canParse(link)) return link;
-  const url = new URL(link);
-  if (url.hostname !== new URL(webBase()).hostname) return link;
-  if (!url.searchParams.has("from")) url.searchParams.set("from", "cli");
-  if (skill && !url.searchParams.has("skill")) url.searchParams.set("skill", skill);
-  if (!url.searchParams.has("utm_source")) url.searchParams.set("utm_source", "cli");
-  return url.toString();
+  return markCliCheckoutLink(link, skill);
 }
 
 /** A plans, credits or plan-management page link with what the web side reads, incl. the signed-in `workspace_hint`. */
@@ -203,7 +223,15 @@ export function stripeCheckoutUrl(value: unknown): string | undefined {
     : undefined;
 }
 
-export type CheckoutFailure = "checkout_unavailable" | "checkout_network" | "checkout_rejected";
+export type CheckoutFailure =
+  | "checkout_unavailable"
+  | "checkout_network"
+  | "checkout_rejected"
+  | "checkout_team_role";
+
+const ROLE_BELOW_ADMIN = 400573;
+const TEAM_ROLE =
+  "Only this team's admin can buy its plan. Run `hyperframes auth login`, pick your own workspace, and try again.";
 
 /** A checkout that could not be opened, tagged with a closed reason for telemetry. */
 export class CheckoutError extends Error {
@@ -256,7 +284,7 @@ export async function createCheckout(
   try {
     return await postCheckout("checkout", { ...pro(), return_url: returnUrl }, source.stop);
   } catch (error) {
-    // A server whose allow-list lacks the plans page still sells Pro, only without the CLI's origin.
+    // A server whose allow-list lacks the plans page still sells Pro; X-HeyGen-Source still names the CLI.
     const refused = error instanceof CheckoutError && error.reason === "checkout_rejected";
     if (!refused || !RETURN_REFUSED.test(error.message)) throw error;
     trackBillingCheckoutReturnRefused();
@@ -288,9 +316,13 @@ async function postCheckout(
   const data = isRecord(reply) && isRecord(reply.data) ? reply.data : reply;
   const url = res.ok && isRecord(data) ? stripeCheckoutUrl(data.url) : undefined;
   if (url) return url;
-  const why =
-    isRecord(reply) && typeof reply.message === "string"
-      ? reply.message.slice(0, 200)
-      : `HTTP ${res.status}`;
-  throw new CheckoutError("checkout_rejected", `HeyGen would not open a checkout: ${why}`);
+  throw checkoutRefusal(res.status, reply);
+}
+
+function checkoutRefusal(status: number, reply: unknown): CheckoutError {
+  const body = isRecord(reply) ? reply : {};
+  if (status === 403 && body.code === ROLE_BELOW_ADMIN)
+    return new CheckoutError("checkout_team_role", TEAM_ROLE);
+  const why = typeof body.message === "string" ? body.message.slice(0, 200) : `HTTP ${status}`;
+  return new CheckoutError("checkout_rejected", `HeyGen would not open a checkout: ${why}`);
 }

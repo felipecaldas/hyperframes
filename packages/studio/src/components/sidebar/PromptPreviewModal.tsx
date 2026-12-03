@@ -1,4 +1,5 @@
 import { useState, useCallback, useEffect, useRef } from "react";
+import { isMacPlatform } from "@hyperframes/core/key-combo";
 import { useDialogBehavior } from "../ui/useDialogBehavior";
 import { openAgentBridge } from "../../utils/agentBridge";
 import { catalogRequestParts } from "../../utils/agentRequestParts";
@@ -120,7 +121,7 @@ export function PromptPreviewModal({
         </div>
         <div className="flex items-center justify-between px-5 py-3 border-t border-neutral-800/60">
           <span className="text-[11px] text-neutral-600">
-            {navigator.platform.includes("Mac") ? "⌘" : "Ctrl"}+Enter to copy
+            {isMacPlatform() ? "⌘" : "Ctrl"}+Enter to copy
           </span>
           <div className="flex gap-2">
             <button
