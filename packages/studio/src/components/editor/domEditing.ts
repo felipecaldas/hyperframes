@@ -43,8 +43,8 @@ export {
   resolveDomEditCapabilities,
   resolveDomEditSelection,
   serializeCaptionWordSpans,
-  serializeDomEditTextFields,
 } from "./domEditingLayers";
+export { serializeDomEditTextFields } from "./domEditTextFieldMarkup";
 
 // Agent prompt
 export {

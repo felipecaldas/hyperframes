@@ -14,16 +14,10 @@ import { isAtomicContainer } from "./domEditingGroups";
 import {
   getCuratedComputedStyles,
   getInlineStyles,
+  isEditableTextLeaf,
   isHtmlElement,
-  isTextBearingTag,
 } from "./domEditingDom";
 import type { DomEditTextField } from "./domEditingTypes";
-
-/** A leaf that holds text and nothing else. Module-private: the only caller is
- * `collectDomEditTextFields`, and an export with no consumer is a finding. */
-function isEditableTextLeaf(el: HTMLElement): boolean {
-  return isTextBearingTag(el.tagName.toLowerCase()) && el.children.length === 0;
-}
 
 function sameTagChildIndex(el: HTMLElement): number {
   let index = 0;
@@ -74,6 +68,17 @@ function buildTextField(
   };
 }
 
+// Upstream (v0.10.10): the whitespace before a child, so a re-serialised field
+// keeps the gap between words instead of gluing them together.
+function spaceBefore(node: Node): Pick<DomEditTextField, "spaceBefore"> {
+  let space = "";
+  for (let at = node.previousSibling; at?.nodeType === 3 && !at.textContent?.trim(); ) {
+    space = (at.textContent ?? "") + space;
+    at = at.previousSibling;
+  }
+  return space ? { spaceBefore: space } : {};
+}
+
 // fallow-ignore-next-line complexity
 export function collectDomEditTextFields(el: HTMLElement): DomEditTextField[] {
   // An atomic container is one piece of copy, so it reports one field (TAB-818).
@@ -117,18 +122,26 @@ export function collectDomEditTextFields(el: HTMLElement): DomEditTextField[] {
           });
           childIdx++;
         } else if (isHtmlElement(node) && isEditableTextLeaf(node)) {
-          fields.push(
-            buildTextField(node, childIdx, childElements.length, "child", sameTagChildIndex(node)),
-          );
+          fields.push({
+            ...buildTextField(
+              node,
+              childIdx,
+              childElements.length,
+              "child",
+              sameTagChildIndex(node),
+            ),
+            ...spaceBefore(node),
+          });
           childIdx++;
         }
       }
       return fields;
     }
 
-    return childElements.map((child, index) =>
-      buildTextField(child, index, childElements.length, "child", sameTagChildIndex(child)),
-    );
+    return childElements.map((child, index) => ({
+      ...buildTextField(child, index, childElements.length, "child", sameTagChildIndex(child)),
+      ...spaceBefore(child),
+    }));
   }
 
   if (isEditableTextLeaf(el)) {
@@ -138,35 +151,12 @@ export function collectDomEditTextFields(el: HTMLElement): DomEditTextField[] {
   return [];
 }
 
-function escapeHtmlText(value: string): string {
+export function escapeHtmlText(value: string): string {
   return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
-function serializeTextFieldStyle(field: DomEditTextField): string {
-  const entries = Object.entries(field.inlineStyles).filter(([, value]) => Boolean(value));
-  if (entries.length === 0) return "";
-  return entries.map(([key, value]) => `${key}: ${value}`).join("; ");
-}
-
-export function serializeDomEditTextFields(fields: DomEditTextField[]): string {
-  return fields
-    .filter((field) => field.source === "child" || field.source === "text-node")
-    .map((field) => {
-      if (field.source === "text-node") {
-        return escapeHtmlText(field.value);
-      }
-      const attrs = [
-        ...field.attributes.filter((attribute) => attribute.name !== "data-hf-text-key"),
-        { name: "data-hf-text-key", value: field.key },
-      ]
-        .map((attribute) => ` ${attribute.name}="${attribute.value.replace(/"/g, "&quot;")}"`)
-        .join("");
-      const style = serializeTextFieldStyle(field);
-      const styleAttr = style ? ` style="${style.replace(/"/g, "&quot;")}"` : "";
-      return `<${field.tagName}${attrs}${styleAttr}>${escapeHtmlText(field.value)}</${field.tagName}>`;
-    })
-    .join("");
-}
+// serializeDomEditTextFields lives in upstream's domEditTextFieldMarkup since
+// v0.10.10 (TAB-1347); the caption serializer below stays here.
 
 function escapeHtmlAttribute(value: string): string {
   return escapeHtmlText(value).replace(/"/g, "&quot;");

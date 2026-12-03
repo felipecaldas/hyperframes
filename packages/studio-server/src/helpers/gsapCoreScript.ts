@@ -1,4 +1,6 @@
 import { findStartTags, insertBeforeCloseTag } from "@hyperframes/core/compiler/html-document";
+// Tabario fork (TAB-1347): not from @hyperframes/core/gsap-cdn, which the egress guard keeps out.
+import { isGsapCoreUrl } from "./previewGsapNames.js";
 
 const URL_BASE = "http://localhost/";
 
@@ -6,9 +8,7 @@ function urlPath(src: string): string | null {
   return URL.canParse(src, URL_BASE) ? new URL(src, URL_BASE).pathname : null;
 }
 
-export function isGsapCoreUrl(src: string): boolean {
-  return /\/gsap(-\d+(\.\d+)*)?(\.min)?\.js$/i.test(urlPath(src) ?? "");
-}
+export { isGsapCoreUrl };
 
 const GSAP_PLUGIN_FILE =
   /\/(\w+Plugin|CustomBounce|CustomEase|CustomWiggle|Draggable|EasePack|Flip|GSDevTools|MotionPathHelper|Observer|ScrollSmoother|ScrollTrigger|SplitText)(\.min)?\.js$/i;
