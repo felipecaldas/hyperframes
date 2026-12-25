@@ -1,5 +1,5 @@
-import { gsapCdnDist } from "@hyperframes/core/gsap-cdn";
 import { previewErrorPage } from "./previewErrorPage.js";
+import { vendoredGsapUrl } from "./vendoredGsap.js";
 
 export const PREVIEW_STREAM_HEADER = "x-hyperframes-preview-stream";
 export const PREVIEW_STREAM_PREAMBLE = "<!DOCTYPE html>\n";
@@ -16,8 +16,11 @@ export function stripLeadingDoctype(html: string): string {
 export function previewPreloadLinkHeader(runtimeUrl: string, gsapBaseUrl: string): string {
   const urls: string[] = [];
   if (runtimeUrl && SAFE_LINK_URL.test(runtimeUrl)) urls.push(runtimeUrl);
+  // Tabario fork (TAB-1397): the preview always loads the vendored GSAP (resolvePreviewGsap pins
+  // /api/vendor), so preload that same file. @hyperframes/core/gsap-cdn defaults to jsdelivr and
+  // stays out of customer-facing source (forkEgressGuard.test.ts).
   if (gsapBaseUrl) {
-    const gsapUrl = `${gsapCdnDist(undefined, gsapBaseUrl)}gsap.min.js`;
+    const gsapUrl = vendoredGsapUrl("gsap.min.js");
     if (SAFE_LINK_URL.test(gsapUrl)) urls.push(gsapUrl);
   }
   return urls.map((url) => `<${url}>; rel=preload; as=script`).join(", ");

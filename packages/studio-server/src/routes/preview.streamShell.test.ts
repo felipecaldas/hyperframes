@@ -4,7 +4,6 @@ import http from "node:http";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { gsapCdnDist } from "@hyperframes/core/gsap-cdn";
 import { PREVIEW_FOR_ANOTHER_SITE_META } from "@hyperframes/core/studio-preview-mark";
 import { createStudioApi } from "../createStudioApi.js";
 import type { PreviewApiAdapter } from "../helpers/mediaProxyPreview.js";
@@ -17,6 +16,7 @@ import {
   stripLeadingDoctype,
   transformStreamedPreviewTail,
 } from "../helpers/streamPreviewShell.js";
+import { vendoredGsapUrl } from "../helpers/vendoredGsap.js";
 
 const projectDir = mkdtempSync(join(tmpdir(), "hf-preview-stream-shell-"));
 const emptyProjectDir = mkdtempSync(join(tmpdir(), "hf-preview-stream-empty-"));
@@ -98,9 +98,9 @@ describe("streamed preview preload shell", () => {
     expect(res.headers.get("cache-control")).toBe("no-store");
     const link = res.headers.get("link") ?? "";
     expect(link).toContain("</api/runtime.js>; rel=preload; as=script");
-    expect(link).toContain(
-      `<${gsapCdnDist(undefined, "/api/gsap")}gsap.min.js>; rel=preload; as=script`,
-    );
+    // Tabario fork (TAB-1397): the adapter's gsapLocalRoot is ignored; the preview loads the vendored copy.
+    expect(link).toContain(`<${vendoredGsapUrl("gsap.min.js")}>; rel=preload; as=script`);
+    expect(link).not.toContain("jsdelivr");
 
     const reader = res.body!.getReader();
     const first = await reader.read();
@@ -384,7 +384,11 @@ describe("streamed preview preload shell", () => {
 
   it("formats preload Link headers safely and strips leading BOM + doctype", () => {
     expect(previewPreloadLinkHeader("/api/runtime.js", "/api/gsap")).toBe(
-      `</api/runtime.js>; rel=preload; as=script, <${gsapCdnDist(undefined, "/api/gsap")}gsap.min.js>; rel=preload; as=script`,
+      `</api/runtime.js>; rel=preload; as=script, <${vendoredGsapUrl("gsap.min.js")}>; rel=preload; as=script`,
+    );
+    // Tabario fork (TAB-1397): even an absolute CDN base preloads only the vendored copy.
+    expect(previewPreloadLinkHeader("", "https://cdn.jsdelivr.net/npm")).toBe(
+      `<${vendoredGsapUrl("gsap.min.js")}>; rel=preload; as=script`,
     );
     expect(previewPreloadLinkHeader("/api/runtime.js\r\nX-Bad: 1", "")).toBe("");
     expect(stripLeadingDoctype("\uFEFF  <!DOCTYPE HTML><html>")).toBe("<html>");
