@@ -10,10 +10,14 @@ import type { PatchOperation } from "../utils/sourcePatcher";
 import {
   buildDomEditRichTextPatchOperation,
   buildDomEditTextPatchOperation,
+  findElementForSelection,
   serializeCaptionWordSpans,
   serializeDomEditTextFields,
+  type DomEditSelection,
   type DomEditTextField,
 } from "../components/editor/domEditing";
+import { previewFrameOpaque, readPreviewDocumentCopy } from "../player/lib/previewChannel";
+import { selectionDataAttribute } from "../components/editor/previewSelection";
 import { isAtomicContainer } from "../components/editor/domEditingGroups";
 import { isHtmlElement } from "../components/editor/domEditingDom";
 import { serializeTextChange } from "../components/editor/domEditTextFieldMarkup";
@@ -45,6 +49,72 @@ export function buildCaptionWordSpans(element: HTMLElement, value: string): stri
   // it holds across realms.
   const previousWords = Array.from(element.children).filter(isHtmlElement);
   return serializeCaptionWordSpans(value, previousWords) || null;
+}
+
+/**
+ * Tabario fork (TAB-1396): the word-span markup for a caption edited in a
+ * sealed preview, or null when the preview is open or the selection is not a
+ * caption.
+ *
+ * A sealed selection's element is an inert stand-in with no class and no
+ * children, so `buildCaptionWordSpans` on it answered null and the edit was
+ * written as plain text, which silently kills the karaoke. The caption's word
+ * spans are read from a copy of the preview document instead, the way upstream
+ * reads a sealed preview everywhere else. Only for an atomic container, which
+ * the stand-in's data attributes tell, so no other text edit waits on a read.
+ */
+async function buildSealedCaptionWordSpans(
+  iframe: HTMLIFrameElement | null,
+  selection: DomEditSelection,
+  activeCompPath: string | null,
+  value: string,
+): Promise<string | null> {
+  if (!iframe || !selection.handle || !previewFrameOpaque(iframe)) return null;
+  if (selectionDataAttribute(selection, "data-hf-atomic") === null) return null;
+  return readPreviewDocumentCopy(iframe, (doc) => {
+    const caption = doc ? findElementForSelection(doc, selection, activeCompPath) : null;
+    return caption ? buildCaptionWordSpans(caption, value) : null;
+  });
+}
+
+/**
+ * Tabario fork (TAB-819, TAB-1396): plans a text commit, re-splitting a
+ * caption into its word spans; the hook re-plans in `capture` against the
+ * element the preview is showing.
+ *
+ * The selection can be a document behind: stamping the identity ids
+ * rewrites the file, the preview reloads, and the selection still points
+ * into the replaced document. Everything else here survives that, because
+ * it reads the text-field model rather than the DOM, but a caption's word
+ * spans exist only in the DOM. Planned off the stale reference the re-split
+ * emitted bare spans, silently dropping every word timing, class and pop
+ * cap it exists to carry, and the caption degraded to an even split on
+ * every edit.
+ *
+ * This first plan is the fallback for a preview that cannot be read at
+ * all. It keeps the spans rather than writing plain text, which is still
+ * the difference between a caption that animates and one that does not.
+ */
+export async function captionAwarePlanner(
+  iframe: HTMLIFrameElement | null,
+  plan: {
+    landed: DomEditSelection;
+    activeCompPath: string | null;
+    value: string;
+    fieldKey?: string;
+  },
+): Promise<(element: HTMLElement) => DomTextCommitPlan> {
+  const { landed, activeCompPath, value, fieldKey } = plan;
+  const nextTextFields = buildNextDomTextFields(landed.textFields, value, fieldKey);
+  // A sealed caption never reaches `capture`'s replan (TAB-1396).
+  const sealedCaption = await buildSealedCaptionWordSpans(iframe, landed, activeCompPath, value);
+  return (element) =>
+    planDomTextCommit(
+      landed.textFields,
+      nextTextFields,
+      value,
+      sealedCaption ?? buildCaptionWordSpans(element, value),
+    );
 }
 
 export function buildNextDomTextFields(

@@ -110,6 +110,8 @@ interface FilmText {
   ids: Set<string>;
   declarations: Set<string>;
   written: Set<Element>;
+  /** Tabario fork (TAB-1396): each caption word's timing pair and pop scale, as the text held them. */
+  captionWordData: Set<string>;
 }
 
 type SanitizerFrame =
@@ -342,6 +344,7 @@ function filmTextIn(before: Element, edited: Element): FilmText {
     ids: new Set(words.map((word) => word.getAttribute("id") ?? "")),
     declarations: new Set(words.flatMap((word) => declarationsOf(word).map(textOf))),
     written: new Set(),
+    captionWordData: new Set(words.flatMap(captionWordDataOf)),
   };
   // An id stays with its own word while that word is there.
   for (const word of Array.from(edited.querySelectorAll("[data-hf-id]")))
@@ -403,6 +406,46 @@ function keepKnownLook(element: Element, film: FilmText, kept: Map<string, strin
   setStyle(kept, known);
   const id = element.getAttribute("id");
   if (id && film.ids.delete(id)) kept.set("id", id);
+  keepKnownCaptionWordData(element, film, kept);
+}
+
+/**
+ * Tabario fork (TAB-1396). Studio re-splits an edited caption into word spans
+ * with no `data-hf-id` (TAB-819: a retyped word is not the word that carried
+ * it), so upstream's rule above, which keeps a word's `data-*` only through its
+ * `data-hf-id`, dropped every word timing and pop scale on every caption edit
+ * and demoted the caption to an even split.
+ *
+ * As with classes and ids, a word keeps such a value only when the text already
+ * held it before the edit, so a paste cannot bring a new one in. The timings
+ * are one value, kept as the pair the text held or not at all, because the
+ * runtime drops a word group with one unreadable timing to the even split.
+ */
+const CAPTION_WORD_TIMING = ["data-w-start", "data-w-end"] as const;
+const CAPTION_WORD_POP = "data-pop-scale";
+
+function captionWordDataOf(word: Element): string[] {
+  const data: string[] = [];
+  const [start, end] = CAPTION_WORD_TIMING.map((name) => word.getAttribute(name));
+  if (start !== null && end !== null) data.push(`timing:${start}|${end}`);
+  const pop = word.getAttribute(CAPTION_WORD_POP);
+  if (pop !== null) data.push(`pop:${pop}`);
+  return data;
+}
+
+function keepKnownCaptionWordData(
+  element: Element,
+  film: FilmText,
+  kept: Map<string, string>,
+): void {
+  const known = new Set(captionWordDataOf(element).filter((one) => film.captionWordData.has(one)));
+  const [start, end] = CAPTION_WORD_TIMING.map((name) => element.getAttribute(name));
+  if (known.has(`timing:${start}|${end}`)) {
+    kept.set("data-w-start", start!);
+    kept.set("data-w-end", end!);
+  }
+  const pop = element.getAttribute(CAPTION_WORD_POP);
+  if (known.has(`pop:${pop}`)) kept.set(CAPTION_WORD_POP, pop!);
 }
 
 function keepOwnStyle(element: Element, own: Element, kept: Map<string, string>): void {

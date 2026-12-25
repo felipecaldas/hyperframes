@@ -17,11 +17,7 @@ import type { ImportedFontAsset } from "../components/editor/fontAssets";
 import type { PersistDomEditOperations } from "./domEditCommitTypes";
 import { GONE, liveInlineTextSelection, sealedInlineTextSelection } from "./inlineTextSelection";
 import { previewStandIn } from "../components/editor/previewDrafts";
-import {
-  buildCaptionWordSpans,
-  buildNextDomTextFields,
-  planDomTextCommit,
-} from "./domEditTextCommitPlan";
+import { captionAwarePlanner, planDomTextCommit } from "./domEditTextCommitPlan";
 import { reportDomEditPersistFailure } from "./domEditPersistFailure";
 import {
   drawFileAgain,
@@ -229,31 +225,8 @@ export function useDomEditTextCommits({
       if (!claim) return { ok: true, changed: false };
       await claim.turn();
       const landed = await selectionAtTurn(claim, selection, buildDomSelectionFromTarget);
-      const nextTextFields = buildNextDomTextFields(landed.textFields, value, fieldKey);
-      /**
-       * Tabario fork: re-planned in `capture` against the element the preview
-       * is showing.
-       *
-       * The selection can be a document behind: stamping the identity ids
-       * rewrites the file, the preview reloads, and the selection still points
-       * into the replaced document. Everything else here survives that, because
-       * it reads the text-field model rather than the DOM, but a caption's word
-       * spans exist only in the DOM. Planned off the stale reference the re-split
-       * emitted bare spans, silently dropping every word timing, class and pop
-       * cap it exists to carry, and the caption degraded to an even split on
-       * every edit.
-       *
-       * This first plan is the fallback for a preview that cannot be read at
-       * all. It keeps the spans rather than writing plain text, which is still
-       * the difference between a caption that animates and one that does not.
-       */
-      const planFor = (element: HTMLElement) =>
-        planDomTextCommit(
-          landed.textFields,
-          nextTextFields,
-          value,
-          buildCaptionWordSpans(element, value),
-        );
+      const plan = { landed, activeCompPath, value, fieldKey };
+      const planFor = await captionAwarePlanner(previewIframeRef.current, plan);
       const write = textWriteSteps({
         iframe: previewIframeRef.current,
         selection: landed,
