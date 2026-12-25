@@ -12,7 +12,8 @@ on:
 
 jobs:
   deprecate:
-    if: github.ref == 'refs/heads/main'
+    # Disabled: deprecates heygen-com's MCP registry entry with their credentials; the fork does not publish it.
+    if: ${{ false }}
     # Admits main only and asks for a reviewer before the job can mint an OIDC token. Its key is not read here.
     environment: mcp-registry
     runs-on: ubuntu-latest

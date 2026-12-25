@@ -20,6 +20,8 @@ on:
 
 jobs:
   list:
+    # Windows, macOS and ARM64 jobs are disabled on the Linux x64 passbolt runner.
+    if: ${{ false }}
     name: Processes the CLI starts on windows-latest
     runs-on: windows-latest
     timeout-minutes: 30

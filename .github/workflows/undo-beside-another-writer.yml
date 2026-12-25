@@ -24,12 +24,12 @@ concurrency:
 jobs:
   undo:
     name: "Undo beside another writer (${{ matrix.os }})"
-    runs-on: ${{ matrix.os }}
+    runs-on: [self-hosted, Linux, X64, tabario, passbolt]
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [Linux] # passbolt has no macOS or Windows execution environment.
     env:
       PUPPETEER_SKIP_DOWNLOAD: "true"
       PUBLISHED_CLI_DIR: ${{ github.workspace }}/../published-cli

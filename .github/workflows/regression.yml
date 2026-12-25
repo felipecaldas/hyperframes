@@ -109,7 +109,7 @@ jobs:
     name: Build test Docker image
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, tabario, passbolt]
     timeout-minutes: 25
     outputs:
       artifact-id: ${{ steps.upload-image.outputs.artifact-id }}
