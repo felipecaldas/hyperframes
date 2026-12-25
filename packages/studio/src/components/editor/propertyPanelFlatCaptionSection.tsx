@@ -1,6 +1,12 @@
 import { useState } from "react";
 import type { DomEditSelection } from "./domEditing";
-import { resolveDomEditSelection } from "./domEditingLayers";
+import {
+  findSelectionElement,
+  resolveFoundSelection,
+  selectionDataAttribute,
+  selectionHasClass,
+} from "./previewSelection";
+import { previewFrameOpaque, readPreviewDocumentCopy } from "../../player/lib/previewChannel";
 import { ColorField } from "./propertyPanelColor";
 import { FlatRow } from "./propertyPanelFlatPrimitives";
 import { useTrackDesignInput } from "../../contexts/DesignPanelInputContext";
@@ -28,28 +34,54 @@ const CAPTION_STYLE_ATTRS = ["active-color", "rest-color", "active-scale"] as co
 /** A caption's colour when its file sets none. Composition data, not Studio chrome. */
 const DEFAULT_CAPTION_COLOR = "#ffffff";
 
+const CAPTION_SELECTOR = "[data-hf-atomic].hf-captions";
+
+/**
+ * Asked of the selection, never of `selection.element`: in a sealed preview that element is a
+ * bare stand-in with no attributes and no classes (TAB-1391), and every caption answered "no".
+ */
 export function isCaptionSelection(selection: DomEditSelection): boolean {
   return (
-    selection.element.hasAttribute("data-hf-atomic") &&
-    selection.element.classList.contains("hf-captions")
+    selectionDataAttribute(selection, "data-hf-atomic") !== null &&
+    selectionHasClass(selection, "hf-captions")
   );
 }
 
 /** The selected caption's style attributes, for committing onto another one. */
-export function collectCaptionStyleAttrs(el: HTMLElement): Record<string, string> {
+export function collectCaptionStyleAttrs(selection: DomEditSelection): Record<string, string> {
   const attrs: Record<string, string> = {};
   for (const attr of CAPTION_STYLE_ATTRS) {
-    const value = el.getAttribute(`data-${attr}`);
+    const value = selectionDataAttribute(selection, `data-${attr}`);
     if (value) attrs[attr] = value;
   }
   return attrs;
 }
 
 export function captionStyleSummary(selection: DomEditSelection): string {
-  const el = selection.element;
-  const color = el.getAttribute("data-active-color") ?? "default";
-  const scale = el.getAttribute("data-active-scale");
+  const color = selectionDataAttribute(selection, "data-active-color") ?? "default";
+  const scale = selectionDataAttribute(selection, "data-active-scale");
   return scale ? `${color} · ×${scale}` : color;
+}
+
+type CaptionIdentity = { id: string | null; hfId: string | undefined };
+const identityOf = (el: Element): CaptionIdentity => ({
+  id: el.id || null,
+  hfId: el.getAttribute("data-hf-id") ?? undefined,
+});
+
+/**
+ * Every caption in the preview. A frame Studio can script is asked directly; a sealed one hands
+ * over a copy of its document, and only identities leave it, because the copy is released after
+ * the read.
+ */
+async function captionIdentities(iframe: HTMLIFrameElement): Promise<CaptionIdentity[]> {
+  if (!previewFrameOpaque(iframe)) {
+    const doc = iframe.contentDocument;
+    return doc ? Array.from(doc.querySelectorAll(CAPTION_SELECTOR)).map(identityOf) : [];
+  }
+  return readPreviewDocumentCopy(iframe, (doc) =>
+    doc ? Array.from(doc.querySelectorAll(CAPTION_SELECTOR)).map(identityOf) : [],
+  );
 }
 
 /**
@@ -60,25 +92,29 @@ export function captionStyleSummary(selection: DomEditSelection): string {
  * the source included.
  */
 export async function applyCaptionStyleToAll({
-  doc,
-  sourceEl,
+  iframe,
+  source,
   activeCompositionPath,
   onSetAttributes,
 }: {
-  doc: Document;
-  sourceEl: HTMLElement;
+  iframe: HTMLIFrameElement;
+  source: DomEditSelection;
   activeCompositionPath: string | null;
   onSetAttributes: (selection: DomEditSelection, attrs: Record<string, string>) => Promise<void>;
 }): Promise<number> {
-  const attrs = collectCaptionStyleAttrs(sourceEl);
+  const attrs = collectCaptionStyleAttrs(source);
   if (Object.keys(attrs).length === 0) return 0;
   const isMasterView = !activeCompositionPath || activeCompositionPath === "index.html";
-  const others = Array.from(
-    doc.querySelectorAll<HTMLElement>("[data-hf-atomic].hf-captions"),
-  ).filter((candidate) => candidate !== sourceEl);
+  const isSource = (caption: CaptionIdentity) =>
+    (caption.hfId !== undefined && caption.hfId === source.hfId) ||
+    (caption.id !== null && caption.id === source.id);
   let applied = 1;
-  for (const caption of others) {
-    const selection = await resolveDomEditSelection(caption, {
+  for (const caption of await captionIdentities(iframe)) {
+    // A caption with neither identity cannot be found again in a sealed frame, nor told from the source.
+    if ((!caption.id && !caption.hfId) || isSource(caption)) continue;
+    const found = await findSelectionElement(iframe, caption, activeCompositionPath);
+    if (!found) continue;
+    const selection = await resolveFoundSelection(iframe, found, {
       activeCompositionPath,
       isMasterView,
       skipSourceProbe: true,
@@ -104,19 +140,20 @@ export function FlatCaptionSection({
   const [applying, setApplying] = useState(false);
   const [appliedCount, setAppliedCount] = useState<number | null>(null);
 
-  const el = element.element;
-  const activeColor = el.getAttribute("data-active-color") ?? DEFAULT_CAPTION_COLOR;
-  const restColor = el.getAttribute("data-rest-color") ?? DEFAULT_CAPTION_COLOR;
-  const activeScale = el.getAttribute("data-active-scale") ?? "1";
+  const read = (attr: (typeof CAPTION_STYLE_ATTRS)[number]) =>
+    selectionDataAttribute(element, `data-${attr}`);
+  const activeColor = read("active-color") ?? DEFAULT_CAPTION_COLOR;
+  const restColor = read("rest-color") ?? DEFAULT_CAPTION_COLOR;
+  const activeScale = read("active-scale") ?? "1";
 
   const applyToAll = async () => {
-    const doc = shell?.previewIframeRef.current?.contentDocument;
-    if (!doc || !onSetAttributes) return;
+    const iframe = shell?.previewIframeRef.current;
+    if (!iframe || !onSetAttributes) return;
     setApplying(true);
     try {
       const applied = await applyCaptionStyleToAll({
-        doc,
-        sourceEl: el,
+        iframe,
+        source: element,
         activeCompositionPath: shell.activeCompPath,
         onSetAttributes,
       });
@@ -143,7 +180,7 @@ export function FlatCaptionSection({
       <FlatRow
         label="Pop scale"
         value={activeScale}
-        tier={el.hasAttribute("data-active-scale") ? "explicitCustom" : "default"}
+        tier={read("active-scale") !== null ? "explicitCustom" : "default"}
         onCommit={(next) => {
           const parsed = Number.parseFloat(next);
           if (!Number.isFinite(parsed) || parsed <= 0) return;
