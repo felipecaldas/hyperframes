@@ -122,6 +122,8 @@ function takeFrameValuesForSavedStyles(standIn: HTMLElement, frameInline: Record
   savedOnStandIn.delete(standIn);
 }
 const standInHandles = new WeakMap<Element, string>();
+// Tabario fork (TAB-1391): each bare stand-in's described class list, for `selectionHasClass`.
+const standInClasses = new WeakMap<Element, string>();
 const standInAncestors = new WeakMap<Element, Array<{ handle: string; id: string | null }>>();
 
 export function standInFor(iframe: HTMLIFrameElement, element: PreviewElement): HTMLElement {
@@ -364,6 +366,7 @@ export async function resolvePreviewSelection(
   const current = chain[index]!;
   if (!valuesWhole(current)) return null;
   const element = standInFor(iframe, current);
+  standInClasses.set(element, attr(current, "class") ?? "");
   standInAncestors.set(
     element,
     chain.slice(index + 1).map(({ handle, id }) => ({ handle, id })),
@@ -523,18 +526,20 @@ export function selectionDataAttribute(selection: DomEditSelection, name: `data-
   return selection.dataAttributes[name.slice("data-".length)] ?? null;
 }
 
-/**
- * Tabario fork: whether a click on this selection should capture its whole unit — a
- * `data-hf-group` wrapper, a `data-hf-atomic` container, or a legacy `.hf-captions` one.
- * Wraps `isAtomicCapture` in domEditingGroups so a stand-in without a live element answers too.
- */
+/** Tabario fork (TAB-1391): a class of the selection's element; a stand-in's comes from its description. */
+export function selectionHasClass(selection: DomEditSelection, name: string): boolean {
+  if (!selection.handle) return selection.element.classList.contains(name);
+  return (standInClasses.get(selection.element) ?? "").split(/\s+/).includes(name);
+}
+
+/** Tabario fork: whether a click captures the whole unit (`data-hf-group`, `data-hf-atomic` or a
+ * legacy `.hf-captions`); wraps domEditingGroups' `isAtomicCapture` so a stand-in answers too. */
 export function selectionIsAtomicCapture(selection: DomEditSelection): boolean {
   if (!selection.handle) return isAtomicCapture(selection.element);
-  // A stand-in carries data attributes but no class list, so the legacy `.hf-captions` marker
-  // is only recognised on a live element. Tabario Studio never builds stand-ins (no sealed frames).
   return (
     selectionDataAttribute(selection, "data-hf-group") !== null ||
-    selectionDataAttribute(selection, "data-hf-atomic") !== null
+    selectionDataAttribute(selection, "data-hf-atomic") !== null ||
+    selectionHasClass(selection, "hf-captions")
   );
 }
 

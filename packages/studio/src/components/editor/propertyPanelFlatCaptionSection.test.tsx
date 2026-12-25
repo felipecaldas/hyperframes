@@ -6,7 +6,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DomEditSelection } from "./domEditing";
 import {
   FlatCaptionSection,
-  applyCaptionStyleToAll,
   captionStyleSummary,
   collectCaptionStyleAttrs,
   isCaptionSelection,
@@ -61,7 +60,7 @@ describe("collectCaptionStyleAttrs / captionStyleSummary", () => {
       "data-active-scale": "1.12",
       "data-start": "0.400",
     });
-    expect(collectCaptionStyleAttrs(caption)).toEqual({
+    expect(collectCaptionStyleAttrs(selectionFor(caption))).toEqual({
       "active-color": "#3ce6ac",
       "rest-color": "#ffffff",
       "active-scale": "1.12",
@@ -71,53 +70,12 @@ describe("collectCaptionStyleAttrs / captionStyleSummary", () => {
 
   it("collects nothing from a caption with no style attributes", () => {
     const caption = makeCaption(0);
-    expect(collectCaptionStyleAttrs(caption)).toEqual({});
+    expect(collectCaptionStyleAttrs(selectionFor(caption))).toEqual({});
     expect(captionStyleSummary(selectionFor(caption))).toBe("default");
   });
 });
 
-describe("applyCaptionStyleToAll", () => {
-  it("commits the source style once per other caption", async () => {
-    const source = makeCaption(0, { "data-active-color": "#3ce6ac", "data-active-scale": "1.3" });
-    makeCaption(1, { "data-active-color": "#ffd400" });
-    makeCaption(2);
-    const commits: Array<{ id: string | undefined; attrs: Record<string, string> }> = [];
-    const onSetAttributes = vi.fn(
-      async (selection: DomEditSelection, attrs: Record<string, string>) => {
-        commits.push({ id: selection.id ?? selection.element.id, attrs });
-      },
-    );
-
-    const applied = await applyCaptionStyleToAll({
-      doc: document,
-      sourceEl: source,
-      activeCompositionPath: "index.html",
-      onSetAttributes,
-    });
-
-    expect(applied).toBe(3);
-    expect(commits.map((c) => c.id)).toEqual(["caption-1", "caption-2"]);
-    for (const commit of commits) {
-      expect(commit.attrs).toEqual({ "active-color": "#3ce6ac", "active-scale": "1.3" });
-    }
-  });
-
-  it("does nothing when the source caption has no style attributes", async () => {
-    const source = makeCaption(0);
-    makeCaption(1, { "data-active-color": "#ffd400" });
-    const onSetAttributes = vi.fn(async () => {});
-
-    const applied = await applyCaptionStyleToAll({
-      doc: document,
-      sourceEl: source,
-      activeCompositionPath: null,
-      onSetAttributes,
-    });
-
-    expect(applied).toBe(0);
-    expect(onSetAttributes).not.toHaveBeenCalled();
-  });
-});
+// applyCaptionStyleToAll runs in both preview modes: propertyPanelFlatCaptionSection.parity.test.ts
 
 describe("FlatCaptionSection", () => {
   it("renders the three highlight controls for a caption selection", async () => {

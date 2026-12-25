@@ -11,6 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import fs from "node:fs";
+import { connect } from "node:net";
 import { syncBuiltinESMExports } from "node:module";
 import {
   inProcessAnswer,
@@ -94,7 +95,8 @@ vi.mock("@hyperframes/studio-server/proxy-transcoder", () => ({
   ProxyCapacityError: mocks.ProxyCapacityError,
 }));
 
-vi.mock("@hyperframes/studio-server/media-codec-map", () => ({
+vi.mock("@hyperframes/studio-server/media-codec-map", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
   probeAssetCodec: mocks.probeAssetCodec,
   decideMediaProxyEligibility: mocks.decideMediaProxyEligibility,
   isProxyVariant: (value: string) => value === "h264" || value === "vp8",
@@ -111,11 +113,8 @@ vi.mock("@hyperframes/studio-server/media-codec-map", () => ({
   },
 }));
 
-// The shared injection helper ships as a self-contained dist bundle (its copy
-// of scanProjectMediaCodecMap is inlined), so it must be mocked wholesale —
-// mocking the media-codec-map subpath can't reach inside it. The fake mirrors
-// the real contract (scan → inject tag) via this file's scan mock so the
-// injection assertions stay meaningful. Mirrors commands/play.test.ts.
+// The fake mirrors the real contract (scan → inject tag) via this file's scan
+// mock so the injection assertions stay meaningful. Mirrors commands/play.test.ts.
 vi.mock("@hyperframes/studio-server/media-proxy-preview", () => ({
   injectMediaCodecMapIntoHtml: vi.fn(
     async (html: string, projectDir: string, htmlSources: unknown[]) => {
@@ -166,6 +165,38 @@ it("loads the dot-font referenced by the editable project", async () => {
   const response = await fetch(new URL(".Face.otf", server.url));
   expect(response.headers.get("content-type")).toBe("font/otf");
   expect(await response.text()).toBe("project font");
+});
+
+// fails without the fix: close waited, up to Node's header timeout, on a socket a browser had opened and not used.
+it("closes at once while a browser holds a connection it never sent a request on", async () => {
+  dir = mkdtempSync(join(tmpdir(), "hf-static-close-"));
+  const served = await serveStaticProjectHtml(dir, "<html></html>");
+  const socket = connect(served.port, "127.0.0.1");
+  await new Promise((resolve) => socket.once("connect", resolve));
+  try {
+    await served.close();
+  } finally {
+    socket.destroy();
+  }
+});
+
+// fails without the fix: close waited for good on a video response the browser had stopped reading (#9280).
+it("closes at once while a browser is part way through a video response it stopped reading", async () => {
+  dir = mkdtempSync(join(tmpdir(), "hf-static-close-range-"));
+  writeFileSync(join(dir, "clip.mp4"), Buffer.alloc(8 * 1024 * 1024, 0x61));
+  const served = await serveStaticProjectHtml(dir, "<html></html>");
+  const socket = connect(served.port, "127.0.0.1");
+  await new Promise((resolve) => socket.once("connect", resolve));
+  socket.write(
+    `GET /clip.mp4 HTTP/1.1\r\nHost: 127.0.0.1:${served.port}\r\nRange: bytes=0-\r\n\r\n`,
+  );
+  await new Promise((resolve) => socket.once("data", resolve));
+  socket.pause();
+  try {
+    await served.close();
+  } finally {
+    socket.destroy();
+  }
 });
 
 describe("serveStaticProjectHtml colour-tagged PNGs", () => {
@@ -925,6 +956,25 @@ describe("serveStaticProjectHtml page another site loads", () => {
     },
   );
 
+  // fails without the fix: project files were served to another site's script, style, image and media loads
+  it("refuses a project file to another site's sub-resource load and serves it to its own page", async () => {
+    const url = await serveProject();
+    writeFileSync(join(dir ?? "", "app.js"), "window.secret = 1;");
+    for (const dest of ["script", "style", "image", "video"]) {
+      for (const site of ["cross-site", "same-site"]) {
+        const foreign = await fetch(`${url}app.js`, {
+          headers: { "Sec-Fetch-Site": site, "Sec-Fetch-Dest": dest },
+        });
+        expect(foreign.status, `${site} ${dest}`).toBe(403);
+        expect(await foreign.text()).not.toContain("window.secret");
+      }
+      const own = await fetch(`${url}app.js`, {
+        headers: { "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Dest": dest },
+      });
+      expect(await own.text()).toBe("window.secret = 1;");
+    }
+  });
+
   it.each(["none", "same-origin"])(
     "leaves the capture page unmarked for Sec-Fetch-Site %s",
     async (site) => {
@@ -945,7 +995,8 @@ describe("serveStaticProjectHtml page another site loads", () => {
     expect(bare.headers.get("content-security-policy")).toContain(SANDBOX);
     const own = await fetch(`${url}scene.html`, { headers: { Referer: url } });
     expect(await own.text()).not.toContain(MARK);
-    for (const res of [bare, own]) expect(res.headers.get("vary")).toBe("Sec-Fetch-Site, Referer");
+    for (const res of [bare, own])
+      expect(res.headers.get("vary")).toBe("Sec-Fetch-Site, Sec-Fetch-Dest, Referer");
   });
 });
 

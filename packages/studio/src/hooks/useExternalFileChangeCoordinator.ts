@@ -141,8 +141,12 @@ export function sseFileChangeChannel(
   let opened = false;
   const stream = openEventStream({
     url: "/api/events",
-    listeners: { "file-change": onDelivery },
+    listeners: {
+      "file-change": onDelivery,
+      "history-away": () => dispatchEvent(new Event("history-away")),
+    },
     onOpen: () => {
+      if (opened) announceExternalFileChange({ path: "." });
       if (opened) onReconnect();
       opened = true;
     },
