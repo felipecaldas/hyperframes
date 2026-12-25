@@ -1,3 +1,5 @@
+import { responseBody } from "@hyperframes/core/failed-response";
+import { fileInAnyUnicodeFormOff } from "@hyperframes/parsers/asset-resolution";
 import { spawn, type ChildProcess } from "node:child_process";
 import { stat } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -9,7 +11,7 @@ import { probeAudioTrack } from "../helpers/mediaMetadata.js";
 import { mediaInputArgs } from "../helpers/mediaExtensions.js";
 import { inAudioDecodeSlot } from "../helpers/audioDecodes.js";
 import { requestSubPath } from "../helpers/requestSubPath.js";
-import { servesProjectPath } from "../helpers/outsideFile.js";
+import { servesProjectMedia } from "../helpers/outsideFile.js";
 
 const RATES = new Set([48_000, 24_000]);
 
@@ -20,8 +22,8 @@ async function projectFile(
   sub: string | null,
 ): Promise<string | null> {
   if (sub === null) return null;
-  const path = resolve(dir, sub);
-  if (!(await servesProjectPath(adapter, dir, path))) return null;
+  const path = await fileInAnyUnicodeFormOff(dir, resolve(dir, sub));
+  if (!(await servesProjectMedia(adapter, dir, path))) return null;
   return (await stat(path).catch(() => null)) ? path : null;
 }
 
@@ -67,15 +69,12 @@ export function registerPcmRoutes(api: Hono, adapter: StudioApiAdapter): void {
       }, c.req.raw.signal).catch(gone);
     }).catch(() => null);
     if (!proc?.stdout) return new Response(null, { status: 499 });
-    return new Response(
-      Readable.toWeb(endsWithFfmpeg(proc, proc.stdout)) as unknown as ReadableStream,
-      {
-        headers: {
-          "content-type": "application/octet-stream",
-          "x-sample-rate": String(rate),
-          "x-channels": String(all ? track.channels : 1),
-        },
+    return new Response(responseBody(endsWithFfmpeg(proc, proc.stdout)), {
+      headers: {
+        "content-type": "application/octet-stream",
+        "x-sample-rate": String(rate),
+        "x-channels": String(all ? track.channels : 1),
       },
-    );
+    });
   });
 }

@@ -10,6 +10,8 @@
  * it, so no call site had to move.
  */
 import { PREVIEW_ONLY_ATTRS } from "@hyperframes/core/studio-preview-mark";
+import { keptChild, shownChildNames } from "@hyperframes/core/rich-text-sanitize";
+import { around } from "./unlistedChildren";
 import { isAtomicContainer } from "./domEditingGroups";
 import {
   getCuratedComputedStyles,
@@ -39,14 +41,21 @@ function getTextFieldLabel(
   return `Text ${index + 1}`;
 }
 
-const NOT_COPIED_ATTRS = new Set<string>(["style", ...PREVIEW_ONLY_ATTRS]);
+const NOT_COPIED_ATTRS = new Set<string>(["style", "data-hf-keep", ...PREVIEW_ONLY_ATTRS]);
+
+const wholeInlineStyle = (el: HTMLElement) => ({
+  ...Object.fromEntries(
+    Array.from(el.style, (property) => [property, el.style.getPropertyValue(property)]),
+  ),
+  ...getInlineStyles(el),
+});
 
 function buildTextField(
   el: HTMLElement,
   index: number,
   total: number,
   source: "self" | "child",
-  sourceChildIndex?: number,
+  name?: string,
 ): DomEditTextField {
   const tagName = el.tagName.toLowerCase();
   const key = el.getAttribute("data-hf-text-key") ?? `${source}:${index}:${tagName}`;
@@ -61,22 +70,14 @@ function buildTextField(
         name: attribute.name,
         value: attribute.value,
       })),
-    inlineStyles: getInlineStyles(el),
+    inlineStyles: wholeInlineStyle(el),
     computedStyles: getCuratedComputedStyles(el),
     source,
-    ...(sourceChildIndex == null ? {} : { sourceChildIndex }),
+    ...(source === "child" && {
+      sourceChildIndex: sameTagChildIndex(el),
+      untouched: keptChild(name) ?? undefined,
+    }),
   };
-}
-
-// Upstream (v0.10.10): the whitespace before a child, so a re-serialised field
-// keeps the gap between words instead of gluing them together.
-function spaceBefore(node: Node): Pick<DomEditTextField, "spaceBefore"> {
-  let space = "";
-  for (let at = node.previousSibling; at?.nodeType === 3 && !at.textContent?.trim(); ) {
-    space = (at.textContent ?? "") + space;
-    at = at.previousSibling;
-  }
-  return space ? { spaceBefore: space } : {};
 }
 
 // fallow-ignore-next-line complexity
@@ -99,6 +100,7 @@ export function collectDomEditTextFields(el: HTMLElement): DomEditTextField[] {
   const childElements = Array.from(el.children).filter(isHtmlElement).filter(isEditableTextLeaf);
 
   if (childElements.length > 0) {
+    const names = shownChildNames(el);
     const hasMixedContent = Array.from(el.childNodes).some(
       (node) => node.nodeType === 3 && node.textContent?.trim(),
     );
@@ -119,18 +121,13 @@ export function collectDomEditTextFields(el: HTMLElement): DomEditTextField[] {
             inlineStyles: {},
             computedStyles: {},
             source: "text-node",
+            ...around(node, names),
           });
           childIdx++;
         } else if (isHtmlElement(node) && isEditableTextLeaf(node)) {
           fields.push({
-            ...buildTextField(
-              node,
-              childIdx,
-              childElements.length,
-              "child",
-              sameTagChildIndex(node),
-            ),
-            ...spaceBefore(node),
+            ...buildTextField(node, childIdx, childElements.length, "child", names.get(node)),
+            ...around(node, names),
           });
           childIdx++;
         }
@@ -139,8 +136,8 @@ export function collectDomEditTextFields(el: HTMLElement): DomEditTextField[] {
     }
 
     return childElements.map((child, index) => ({
-      ...buildTextField(child, index, childElements.length, "child", sameTagChildIndex(child)),
-      ...spaceBefore(child),
+      ...buildTextField(child, index, childElements.length, "child", names.get(child)),
+      ...around(child, names),
     }));
   }
 

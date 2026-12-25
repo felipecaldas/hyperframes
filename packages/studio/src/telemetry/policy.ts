@@ -59,6 +59,17 @@ function isBuildTimeOptOut(): boolean {
   }
 }
 
+declare const __HF_CONSENT_TIME_ZONES__: readonly string[] | undefined;
+
+// Where usage data needs an explicit yes, only a launcher that has one (and says so) lets Studio send.
+// A bundle built without the zone list, or a zone that cannot be read or is UTC, needs it too.
+function awaitsConsent(): boolean {
+  if (typeof window !== "undefined" && window.__HF_CLI_TELEMETRY_CONSENT === true) return false;
+  if (typeof __HF_CONSENT_TIME_ZONES__ === "undefined") return true;
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  return !zone || __HF_CONSENT_TIME_ZONES__.includes(zone);
+}
+
 // `import.meta.env.DEV` is true under `vite dev` / `vite preview`. Auto-suppress
 // so developers running `hyperframes preview` don't pollute production telemetry.
 function isViteDevMode(): boolean {
@@ -125,6 +136,7 @@ export function browserTelemetryAllowedUpstream(): boolean {
 declare global {
   interface Window {
     __HF_CLI_TELEMETRY_DISABLED?: boolean;
+    __HF_CLI_TELEMETRY_CONSENT?: boolean;
   }
 }
 
@@ -136,6 +148,7 @@ function allowed(): boolean {
     !isViteDevMode() &&
     !isOptedOut() &&
     !isLegacyOptedOut() &&
-    !isDoNotTrackOn()
+    !isDoNotTrackOn() &&
+    !awaitsConsent()
   );
 }

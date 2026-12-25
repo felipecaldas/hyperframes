@@ -304,7 +304,7 @@ describe("Studio catalog install", () => {
         'data-duration="6" data-width="1920" data-height="1080"></div>',
     );
     expect((await installer(link)("studio-drop-part")).snippet).toBe(
-      "<!-- paste from compositions/components/studio-drop-part.html into your composition -->",
+      "<!-- paste the markup, <style> and <script> from compositions/components/studio-drop-part.html into your composition -->",
     );
   });
 });

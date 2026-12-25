@@ -16,12 +16,14 @@ import {
 } from "../components/editor/domEditing";
 import { isAtomicContainer } from "../components/editor/domEditingGroups";
 import { isHtmlElement } from "../components/editor/domEditingDom";
+import { serializeTextChange } from "../components/editor/domEditTextFieldMarkup";
 import { buildTextFieldChildOperations } from "./domEditTextFieldCommitOps";
 
 export interface DomTextCommitPlan {
   usesSerializedTextFields: boolean;
   nextContent: string;
   childOperations: PatchOperation[] | null;
+  change: string;
   operations: PatchOperation[];
 }
 
@@ -69,12 +71,17 @@ export function planDomTextCommit(
     return {
       usesSerializedTextFields: true,
       nextContent: captionWordSpans,
+      change: captionWordSpans,
       childOperations: null,
       operations: [buildDomEditRichTextPatchOperation(captionWordSpans)],
     };
   }
-  const serialized = usesSerializedTextFields(nextTextFields);
-  const nextContent = serialized ? serializeDomEditTextFields(nextTextFields) : plainTextContent;
+  const serialized =
+    usesSerializedTextFields(nextTextFields) || usesSerializedTextFields(originalTextFields);
+  const nextContent = serialized
+    ? serializeDomEditTextFields(nextTextFields, originalTextFields)
+    : plainTextContent;
+  const change = serialized ? serializeTextChange(nextTextFields, originalTextFields) : nextContent;
   const childOperations = serialized
     ? buildTextFieldChildOperations(originalTextFields, nextTextFields)
     : null;
@@ -90,12 +97,13 @@ export function planDomTextCommit(
   const operations =
     childOperations ??
     (serialized
-      ? [buildDomEditRichTextPatchOperation(nextContent)]
+      ? [buildDomEditRichTextPatchOperation(change)]
       : [buildDomEditTextPatchOperation(nextContent)]);
 
   return {
     usesSerializedTextFields: serialized,
     nextContent,
+    change,
     childOperations,
     operations,
   };

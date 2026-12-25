@@ -48,6 +48,7 @@ import { collectDomEditTextFields } from "./domEditingTextFields";
 export interface DomEditChildLocator {
   childSelector: string;
   childIndex: number;
+  childCount?: number;
 }
 
 export function buildTextFieldChildLocator(
@@ -62,6 +63,16 @@ export function buildTextFieldChildLocator(
   // the array is unreliable and can silently locate the wrong element — fail
   // closed instead so the caller falls back to the unsupported-structure path.
   if (field.sourceChildIndex == null) return null;
+
+  const hfId = field.attributes.find(({ name }) => name === "data-hf-id")?.value;
+  if (hfId && field.untouched && !/["\\]/.test(hfId)) {
+    const [, at = "0", count = "1"] = /:(\d+):(\d+)(?::half)?"/.exec(field.untouched) ?? [];
+    return {
+      childSelector: `:scope > [data-hf-id="${hfId}"]`,
+      childIndex: Number(at),
+      childCount: Number(count),
+    };
+  }
 
   return {
     childSelector: `:scope > ${field.tagName}`,

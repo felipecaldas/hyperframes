@@ -26,7 +26,7 @@ interface DeliveryLimitDeps {
   sourceExists: (path: string) => boolean;
 }
 
-/** Holds a mix over the delivery ceiling to it peak by peak, so quiet passages keep their level.
+/** Holds a mix over the delivery ceiling to it peak by peak, reporting the on-disk `measuredPeakDbfs`.
  * The fork's final AAC limiter handles any remaining overshoot or failure of this first limiter. */
 export async function limitDeliveryPeaks(
   input: {
@@ -44,16 +44,24 @@ export async function limitDeliveryPeaks(
     rename: renameWithRetry,
     sourceExists: existsSync,
   },
-): Promise<{ success: boolean; error?: string; failureReason?: "external_interruption" }> {
+): Promise<{
+  success: boolean;
+  error?: string;
+  failureReason?: "external_interruption";
+  measuredPeakDbfs?: number;
+}> {
   const { audioPath, sourcePath, signal, timeoutMs } = input;
   if (!deps.sourceExists(sourcePath)) return { success: true };
   const peak = await deps.measure(audioPath, { timeoutMs, signal });
-  if (peak <= AAC_DELIVERY_TRUE_PEAK_DBFS) return { success: true };
+  if (peak <= AAC_DELIVERY_TRUE_PEAK_DBFS) {
+    return { success: true, measuredPeakDbfs: peak };
+  }
 
   const alternating = ["a", "b"].map((k) =>
     join(dirname(sourcePath), `audio-source-limited-${k}.wav`),
   );
   let encodedFrom: string | undefined;
+  let lastMeasuredPeak = peak;
   let ceiling = AAC_DELIVERY_TRUE_PEAK_DBFS;
   for (let pass = 0; pass < LIMIT_PASSES; pass++) {
     const limitedPath = alternating[pass % 2]!;
@@ -61,6 +69,7 @@ export async function limitDeliveryPeaks(
     if ("encodeFailure" in result) return result.encodeFailure;
     if ("limitFailed" in result) break;
     encodedFrom = limitedPath;
+    lastMeasuredPeak = result.peak;
     if (result.peak <= AAC_DELIVERY_TRUE_PEAK_DBFS || ceiling <= LOWEST_CEILING_DBTP) break;
     ceiling = Math.max(
       ceiling - (result.peak - AAC_DELIVERY_TRUE_PEAK_DBFS) - PASS_HEADROOM_DB,
@@ -68,7 +77,7 @@ export async function limitDeliveryPeaks(
     );
   }
   if (encodedFrom) deps.rename(encodedFrom, sourcePath, { copyFallback: true });
-  return { success: true };
+  return { success: true, measuredPeakDbfs: lastMeasuredPeak };
 }
 
 type DeliveryLimitResult = Awaited<ReturnType<typeof limitDeliveryPeaks>>;

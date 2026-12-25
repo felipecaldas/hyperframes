@@ -1,3 +1,5 @@
+import { parseUrl } from "./utils/parseUrl";
+
 export const GSAP_CDN_VERSION = "3.15.0";
 const GSAP_CDN_BASE_URL = "https://cdn.jsdelivr.net/npm";
 export const GSAP_BASE_URL_META = "hyperframes-gsap-base-url";
@@ -6,8 +8,7 @@ export const NO_PATH_TWEEN_META = "hf-no-path-tween";
 
 export const namesMotionPath = (script: string) => /motionPath["']?\s*[:{]/.test(script);
 
-const pathOf = (src: string) =>
-  URL.canParse(src, "http://localhost/") ? new URL(src, "http://localhost/").pathname : null;
+const pathOf = (src: string) => parseUrl(src, "http://localhost/")?.pathname;
 
 export function isGsapCoreUrl(src: string): boolean {
   return /\/gsap(-\d+(\.\d+)*)?(\.min)?\.js$/i.test(pathOf(src) ?? "");
@@ -33,10 +34,10 @@ export function normalizeGsapBaseUrl(baseUrl?: string): string {
 // GSAP_CDN_BASE_URL, which keeps the jsdelivr root out of the Studio bundle and
 // the runtime IIFE (video-compositor's assert-hyperframes-fork.mjs enforces 0).
 function absoluteGsapBaseUrl(value: string): string {
-  if (!/^https?:\/\//i.test(value) || !URL.canParse(value) || /[?#]/.test(value)) {
+  const url = parseUrl(value);
+  if (!/^https?:\/\//i.test(value) || !url || /[?#]/.test(value)) {
     throw new Error("GSAP base URL must be an absolute HTTP(S) URL without a query or fragment");
   }
-  const url = new URL(value);
   if (url.username || url.password) {
     throw new Error("GSAP base URL must not contain credentials");
   }
@@ -77,7 +78,7 @@ export function motionPathPluginUrl(gsapVersion?: string, baseUrl?: string): str
   return `${gsapCdnDist(gsapVersion, baseUrl)}MotionPathPlugin.min.js`;
 }
 
-const originOf = (url: string) => (URL.canParse(url) ? new URL(url).origin : "null");
+const originOf = (url: string) => parseUrl(url)?.origin ?? "null";
 
 /** The plugin a preview may load: an absolute mirror, the document's own origin, or (`pageOwned`) the page's GSAP. */
 export function previewMotionPathSrc(page: {
@@ -103,7 +104,7 @@ export function previewMotionPathSrc(page: {
     const root = absoluteGsapBaseUrl(mirror);
     return `${root}/gsap@${gsapVersionOrDefault(version)}/dist/MotionPathPlugin.min.js`;
   }
-  if (!page.gsapFile || !URL.canParse(page.gsapFile, page.baseUrl)) return null;
+  if (!page.gsapFile || !parseUrl(page.gsapFile, page.baseUrl)) return null;
   const href = new URL(motionPathBesideGsap(page.gsapFile), page.baseUrl).href;
   return page.pageOwned || (own !== "null" && originOf(href) === own) ? href : null;
 }
